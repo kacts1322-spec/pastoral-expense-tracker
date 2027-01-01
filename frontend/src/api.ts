@@ -7,21 +7,51 @@ import {
 } from './types';
 import initialExpenses from './initialExpenses.json';
 
-const STORAGE_KEY = 'pastoral_expense_db_v5';
+const STORAGE_KEY_PREFIX = 'pastoral_expense_db_v6_';
 
 const ENCODED_KEY = [
   110, 111, 118, 102, 118, 125, 113, 85, 57, 86, 129, 60, 77, 84, 113, 97, 76,
   126, 121, 117, 82, 75, 73, 119, 127, 89, 60, 81, 112, 77, 91, 96, 57, 77, 55,
   119, 119, 59, 104, 118,
 ];
-const CLOUD_URL =
-  'https://api.github.com/repos/kacts1322-spec/pastoral-expense-tracker/issues/1';
+const REPO_ISSUES_URL =
+  'https://api.github.com/repos/kacts1322-spec/pastoral-expense-tracker/issues';
+
+/**
+ * 연도별 클라우드 DB Issue 번호 매핑
+ * - 왜 연도별로 Issue를 분리하는가: GitHub Issue 본문 최대 용량(65KB)을 초과해
+ *   연도 도중 저장이 실패하는 리스크를 원천 차단하고, 전년도(2026년) 175건 기록을 안전하게 보존하기 위함입니다.
+ */
+const KNOWN_YEAR_ISSUE_NUMBERS: Record<string, number> = {
+  '2026': 1,
+  '2027': 2,
+};
 
 function getCloudHeaders() {
   const token = String.fromCharCode(...ENCODED_KEY.map((c) => c - 7));
   return {
     Authorization: `Bearer ${token}`,
     Accept: 'application/vnd.github+json',
+  };
+}
+
+/**
+ * 한국 표준시(KST, UTC+9) 기준 현재 날짜/시간 정보를 반환하는 헬퍼
+ * - 기기나 서버 시간대 차이에 의한 연도/날짜 오차를 방지합니다.
+ */
+export function getKstNow() {
+  const kst = new Date(Date.now() + 9 * 3600 * 1000);
+  const year = String(kst.getUTCFullYear());
+  const month = String(kst.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(kst.getUTCDate()).padStart(2, '0');
+  const hours = String(kst.getUTCHours()).padStart(2, '0');
+  const minutes = String(kst.getUTCMinutes()).padStart(2, '0');
+  return {
+    year,
+    month,
+    day,
+    dateStr: `${year}-${month}-${day}`,
+    timeStr: `${hours}:${minutes}`,
   };
 }
 
@@ -41,7 +71,7 @@ export function guessCategory(merchant: string): ExpenseCategory {
   if (/주유|칼텍스|에쓰오일|오일뱅크|SK|주차|하이패스|택시|코레일/.test(n))
     return '차량/교통';
   if (
-    /통신|KT|SKT|LGU|인터넷|렌탈|보험|OPENAI|CLAUDE|ANTHROPIC|구글플레이|톡서랍|SMS|구독/.test(
+    /통신|KT|SKT|LGU|인터넷|렌탈|보험|OPENAI|CLAUDE|ANTHROPIC|구글플레이|구글페이먼트|톡서랍|SMS|구독/.test(
       n.toUpperCase()
     )
   )
@@ -49,156 +79,102 @@ export function guessCategory(merchant: string): ExpenseCategory {
   return '기타';
 }
 
-/**
- * 2026년 기본 정기구독(자동이체) 4종 (1월~9월 실제 지출 내역과 자동 매칭 완료, 10~12월분만 예정으로 남김)
- */
-export const DEFAULT_SCHEDULED_EXPENSES: ScheduledExpense[] = [
-  {
-    id: 'sched-claude',
-    year: '2026',
-    title: '클로드 AI 구독 (22$)',
-    estimatedAmount: 33000,
-    usdAmount: 22,
-    activeMonths: ['03', '04', '05', '06', '07', '08', '09', '10', '11', '12'],
-    monthlyReplacedIds: {
-      '03': 'exp-2026-032',
-      '04': 'exp-2026-052',
-      '05': 'exp-2026-063',
-      '06': 'exp-2026-081',
-      '07': 'exp-2026-094',
-      '08': 'exp-2026-116',
-    },
-  },
-  {
-    id: 'sched-gemini',
-    year: '2026',
-    title: '제미나이 구독',
-    estimatedAmount: 29000,
-    activeMonths: [
-      '01',
-      '02',
-      '03',
-      '04',
-      '05',
-      '06',
-      '07',
-      '08',
-      '09',
-      '10',
-      '11',
-      '12',
-    ],
-    monthlyReplacedIds: {
-      '01': 'exp-2026-009',
-      '02': 'exp-2026-019',
-      '03': 'exp-2026-038',
-      '04': 'exp-2026-055',
-      '05': 'exp-2026-064',
-      '06': 'exp-2026-083',
-      '07': 'exp-2026-098',
-      '08': 'exp-2026-118',
-      '10': 'exp-1792544068215-7ix8',
-    },
-  },
-  {
-    id: 'sched-kakao',
-    year: '2026',
-    title: '카카오 톡서랍 구독',
-    estimatedAmount: 1900,
-    activeMonths: [
-      '01',
-      '02',
-      '03',
-      '04',
-      '05',
-      '06',
-      '07',
-      '08',
-      '09',
-      '10',
-      '11',
-      '12',
-    ],
-    monthlyReplacedIds: {
-      '01': 'exp-2026-012',
-      '02': 'exp-2026-025',
-      '03': 'exp-2026-046',
-      '04': 'exp-2026-060',
-      '05': 'exp-2026-074',
-      '06': 'exp-2026-090',
-      '07': 'exp-2026-104',
-      '08': 'exp-2026-120',
-      '10': 'exp-1792544097369-39dm',
-    },
-  },
-  {
-    id: 'sched-sms',
-    year: '2026',
-    title: '카드 SMS 이용요금',
-    estimatedAmount: 400,
-    activeMonths: [
-      '01',
-      '02',
-      '03',
-      '04',
-      '05',
-      '06',
-      '07',
-      '08',
-      '09',
-      '10',
-      '11',
-      '12',
-    ],
-    monthlyReplacedIds: {
-      '01': 'exp-2026-003',
-      '02': 'exp-2026-017',
-      '03': 'exp-2026-030',
-      '04': 'exp-2026-051',
-      '05': 'exp-2026-062',
-      '06': 'exp-2026-080',
-      '07': 'exp-2026-093',
-      '08': 'exp-2026-115',
-    },
-  },
+const ALL_MONTHS_LIST = [
+  '01',
+  '02',
+  '03',
+  '04',
+  '05',
+  '06',
+  '07',
+  '08',
+  '09',
+  '10',
+  '11',
+  '12',
 ];
 
-function normalizeDb(db: RawDb): RawDb {
-  // 만약 아직 새 월별 정기구독 스키마(activeMonths)가 적용되지 않았다면 자동 업그레이드
-  let needsSave = false;
-  if (
-    !db.scheduledExpenses ||
-    db.scheduledExpenses.length === 0 ||
-    !db.scheduledExpenses[0].activeMonths
-  ) {
-    db.scheduledExpenses = JSON.parse(JSON.stringify(DEFAULT_SCHEDULED_EXPENSES));
-    needsSave = true;
-  }
+function createFreshScheduledForYear(year: string): ScheduledExpense[] {
+  return [
+    {
+      id: `sched-${year}-claude`,
+      year,
+      title: '클로드 AI 구독 (22$)',
+      estimatedAmount: 33000,
+      usdAmount: 22,
+      activeMonths: [...ALL_MONTHS_LIST],
+      monthlyReplacedIds: {},
+    },
+    {
+      id: `sched-${year}-gemini`,
+      year,
+      title: '제미나이 구독',
+      estimatedAmount: 29000,
+      activeMonths: [...ALL_MONTHS_LIST],
+      monthlyReplacedIds: {},
+    },
+    {
+      id: `sched-${year}-kakao`,
+      year,
+      title: '카카오 톡서랍 구독',
+      estimatedAmount: 1900,
+      activeMonths: [...ALL_MONTHS_LIST],
+      monthlyReplacedIds: {},
+    },
+    {
+      id: `sched-${year}-sms`,
+      year,
+      title: '카드 SMS 이용요금',
+      estimatedAmount: 400,
+      activeMonths: [...ALL_MONTHS_LIST],
+      monthlyReplacedIds: {},
+    },
+  ];
+}
 
+function getDefaultDb(year: string): RawDb {
+  if (year === '2026') {
+    return {
+      settings: {
+        yearlyBudget: 3000000,
+        targetKeywords: ['하나7693'],
+        usdExchangeRate: 1376,
+      },
+      expenses: JSON.parse(JSON.stringify(initialExpenses)) as ExpenseItem[],
+      scheduledExpenses: createFreshScheduledForYear('2026'),
+    };
+  }
+  return {
+    settings: {
+      yearlyBudget: 3000000,
+      targetKeywords: ['하나7693'],
+      usdExchangeRate: 1363,
+    },
+    expenses: [],
+    scheduledExpenses: createFreshScheduledForYear(year),
+  };
+}
+
+function normalizeDb(db: RawDb, year: string): RawDb {
+  if (!db.settings) {
+    db.settings = {
+      yearlyBudget: 3000000,
+      targetKeywords: ['하나7693'],
+      usdExchangeRate: 1363,
+    };
+  }
   if (!db.settings.usdExchangeRate) {
-    db.settings.usdExchangeRate = 1480;
+    db.settings.usdExchangeRate = 1363;
+  }
+  if (!Array.isArray(db.scheduledExpenses)) {
+    db.scheduledExpenses = createFreshScheduledForYear(year);
   }
 
   // expenses에 replacedScheduledId 역참조 동기화
   const expIdToSchedId: Record<string, string> = {};
   for (const s of db.scheduledExpenses) {
     if (!s.monthlyReplacedIds) s.monthlyReplacedIds = {};
-    if (!s.activeMonths) {
-      s.activeMonths = [
-        '01',
-        '02',
-        '03',
-        '04',
-        '05',
-        '06',
-        '07',
-        '08',
-        '09',
-        '10',
-        '11',
-        '12',
-      ];
-    }
+    if (!s.activeMonths) s.activeMonths = [...ALL_MONTHS_LIST];
     for (const expId of Object.values(s.monthlyReplacedIds)) {
       if (expId) expIdToSchedId[expId] = s.id;
     }
@@ -206,35 +182,64 @@ function normalizeDb(db: RawDb): RawDb {
 
   db.expenses = (db.expenses || []).map((e) => ({
     ...e,
+    year: e.year || year,
     category: e.category || guessCategory(e.merchant),
     memo: e.memo || '',
     replacedScheduledId: expIdToSchedId[e.id] || undefined,
   }));
 
-  if (needsSave) {
-    saveCloudDb(db).catch(() => {});
-  }
   return db;
 }
 
-function getDefaultDb(): RawDb {
-  return normalizeDb({
-    settings: {
-      yearlyBudget: 3000000,
-      targetKeywords: ['하나7693'],
-      usdExchangeRate: 1480,
-    },
-    expenses: JSON.parse(JSON.stringify(initialExpenses)) as ExpenseItem[],
-    scheduledExpenses: JSON.parse(JSON.stringify(DEFAULT_SCHEDULED_EXPENSES)),
+/**
+ * 해당 연도의 클라우드 DB Issue URL을 반환합니다.
+ * - 2026년(#1), 2027년(#2)은 즉시 반환하고, 2028년 이후 새해가 되면 자동으로 새 Issue를 찾아 생성합니다.
+ */
+async function resolveIssueUrl(year: string): Promise<string> {
+  if (KNOWN_YEAR_ISSUE_NUMBERS[year]) {
+    return `${REPO_ISSUES_URL}/${KNOWN_YEAR_ISSUE_NUMBERS[year]}`;
+  }
+
+  const targetTitle = `DB_STORAGE_${year}_DO_NOT_DELETE`;
+  const listRes = await fetch(`${REPO_ISSUES_URL}?state=open&per_page=50`, {
+    headers: getCloudHeaders(),
+    cache: 'no-store',
   });
+  if (listRes.ok) {
+    const issues = (await listRes.json()) as Array<{ number: number; title: string }>;
+    const found = issues.find((i) => i.title === targetTitle);
+    if (found) {
+      KNOWN_YEAR_ISSUE_NUMBERS[year] = found.number;
+      return `${REPO_ISSUES_URL}/${found.number}`;
+    }
+  }
+
+  // 해당 연도 Issue가 아직 없다면 새로 생성 (새해 자동 갱신)
+  const freshDb = getDefaultDb(year);
+  const createRes = await fetch(REPO_ISSUES_URL, {
+    method: 'POST',
+    headers: {
+      ...getCloudHeaders(),
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      title: targetTitle,
+      body: JSON.stringify(freshDb),
+    }),
+  });
+  if (createRes.ok) {
+    const created = (await createRes.json()) as { number: number };
+    KNOWN_YEAR_ISSUE_NUMBERS[year] = created.number;
+    return `${REPO_ISSUES_URL}/${created.number}`;
+  }
+
+  throw new Error(`${year}년 클라우드 저장소를 준비하지 못했습니다.`);
 }
 
 /**
  * 실시간 달러(USD) 환율 조회 (+ 해외카드 수수료 약 2.5% 반영)
- * - 왜 수수료를 더하는가: 카드사 해외승인은 매매기준율에 국제브랜드 수수료(1~1.5%)와 해외서비스 수수료, 전신환 매도율이 붙어
- *   실제 출금 원화가 기준환율보다 약 2.5% 높게 청구되기 때문입니다.
  */
-export async function fetchLiveUsdCardRate(fallbackRate = 1480): Promise<number> {
+export async function fetchLiveUsdCardRate(fallbackRate = 1363): Promise<number> {
   try {
     const res = await fetch('https://open.er-api.com/v6/latest/USD');
     if (res.ok) {
@@ -250,35 +255,39 @@ export async function fetchLiveUsdCardRate(fallbackRate = 1480): Promise<number>
   return fallbackRate;
 }
 
-async function fetchCloudDb(): Promise<RawDb> {
+async function fetchCloudDb(year: string): Promise<RawDb> {
+  const storageKey = `${STORAGE_KEY_PREFIX}${year}`;
   try {
-    const res = await fetch(`${CLOUD_URL}?t=${Date.now()}`, {
+    const issueUrl = await resolveIssueUrl(year);
+    const res = await fetch(`${issueUrl}?t=${Date.now()}`, {
       headers: getCloudHeaders(),
       cache: 'no-store',
     });
     if (res.ok) {
       const issue = await res.json();
-      const parsed = normalizeDb(JSON.parse(issue.body) as RawDb);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+      const parsed = normalizeDb(JSON.parse(issue.body) as RawDb, year);
+      localStorage.setItem(storageKey, JSON.stringify(parsed));
       return parsed;
     }
   } catch (e) {
-    console.warn('Cloud fetch fallback to local:', e);
+    console.warn(`Cloud fetch fallback to local (${year}):`, e);
   }
 
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return normalizeDb(JSON.parse(raw));
+    const raw = localStorage.getItem(storageKey);
+    if (raw) return normalizeDb(JSON.parse(raw), year);
   } catch {
     // ignore
   }
-  return getDefaultDb();
+  return getDefaultDb(year);
 }
 
-async function saveCloudDb(db: RawDb): Promise<void> {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+async function saveCloudDb(db: RawDb, year: string): Promise<void> {
+  const storageKey = `${STORAGE_KEY_PREFIX}${year}`;
+  localStorage.setItem(storageKey, JSON.stringify(db));
   try {
-    await fetch(CLOUD_URL, {
+    const issueUrl = await resolveIssueUrl(year);
+    await fetch(issueUrl, {
       method: 'PATCH',
       headers: {
         ...getCloudHeaders(),
@@ -287,7 +296,7 @@ async function saveCloudDb(db: RawDb): Promise<void> {
       body: JSON.stringify({ body: JSON.stringify(db) }),
     });
   } catch (e) {
-    console.warn('Cloud save failed:', e);
+    console.warn(`Cloud save failed (${year}):`, e);
   }
 }
 
@@ -329,7 +338,8 @@ export function splitBulkSmsInBrowser(bulkText: string): string[] {
 export function parseSmsInBrowser(
   rawSms: string,
   keywords: string[],
-  usdRate = 1480
+  usdRate = 1363,
+  targetYear?: string
 ) {
   const cleaned = rawSms.trim();
   if (!cleaned) return null;
@@ -348,12 +358,10 @@ export function parseSmsInBrowser(
 
   const isCancel = /취소/.test(body);
 
-  // 1) 해외승인 USD 금액 추출 먼저 확인 (예: "22.00USD", "22.00 USD", "USD 22.00", "$22.00")
   const usdMatch =
     body.match(/([\d,]+(?:\.\d+)?)\s*(?:USD|달러|\$)/i) ||
     body.match(/(?:USD|\$)\s*([\d,]+(?:\.\d+)?)/i);
 
-  // 2) 원화 금액 추출 (예: "6,600원")
   const krwMatch = body.match(/([+-]?[\d,]+)\s*원/);
 
   let amount = 0;
@@ -363,7 +371,6 @@ export function parseSmsInBrowser(
     const parsedUsd = parseFloat(usdMatch[1].replace(/,/g, ''));
     if (!isNaN(parsedUsd) && parsedUsd > 0) {
       usdAmount = parsedUsd;
-      // 만약 문자에 원화도 함께 적혀있다면 원화를 우선 쓰고, 달러만 있다면 실시간 환율(usdRate)로 자동 계산!
       if (krwMatch) {
         amount = Math.abs(parseInt(krwMatch[1].replace(/,/g, ''), 10));
       } else {
@@ -382,15 +389,23 @@ export function parseSmsInBrowser(
     /(1[0-2]|0?[1-9])\/(3[01]|[12]\d|0?[1-9])(?!\d)(?:\s+([012]?\d:[0-5]\d))?/;
   const dateMatch = body.match(dateTimeRegex);
 
-  const year = '2026';
-  let mm = '10';
-  let dd = '21';
-  let time = '00:00';
+  const kst = getKstNow();
+  let mm = kst.month;
+  let dd = kst.day;
+  let time = kst.timeStr;
 
   if (dateMatch) {
     mm = dateMatch[1].padStart(2, '0');
     dd = dateMatch[2].padStart(2, '0');
     time = dateMatch[3] ? dateMatch[3].padStart(5, '0') : '00:00';
+  }
+
+  // 연도 결정:
+  // - UI에서 사용자가 특정 연도를 선택해 붙여넣은 경우 그 연도(targetYear) 사용
+  // - 단축어 등 자동 유입 시: 현재 1월인데 12월 날짜 문자가 온 경우에만 전년도(year - 1)로 귀속
+  let year = targetYear || kst.year;
+  if (!targetYear && kst.month === '01' && mm === '12') {
+    year = String(Number(kst.year) - 1);
   }
 
   let merchant = '';
@@ -422,6 +437,7 @@ export function parseSmsInBrowser(
 
 /**
  * 새로 들어온 내역이 정기구독과 이름이 일치하면 해당 월(mm)의 구독을 자동으로 대체 연결해주는 헬퍼
+ * - 연도가 바뀌어 ID가 `sched-2027-claude` 등으로 달라져도 제목/패턴으로 정확히 매칭합니다.
  */
 function autoMatchSubscriptionIfPossible(
   newItem: ExpenseItem,
@@ -430,16 +446,23 @@ function autoMatchSubscriptionIfPossible(
 ) {
   const norm = `${newItem.merchant} ${newItem.memo || ''}`.toUpperCase();
   for (const s of scheduledList) {
+    if (s.year && s.year !== newItem.year) continue;
     if (!s.activeMonths.includes(mm)) continue;
-    if (s.monthlyReplacedIds[mm]) continue; // 이미 해당 월이 대체되어 있으면 패스
+    if (s.monthlyReplacedIds[mm]) continue;
 
+    const titleUpper = s.title.toUpperCase();
     const isClaude =
-      s.id === 'sched-claude' && /CLAUDE|ANTHROPIC|클로드/.test(norm);
+      /CLAUDE|클로드/.test(titleUpper) && /CLAUDE|ANTHROPIC|클로드/.test(norm);
     const isGemini =
-      s.id === 'sched-gemini' && /구글플레이|제미나이|GEMINI|GOOGLE/.test(norm);
-    const isKakao = s.id === 'sched-kakao' && /톡서랍|카카오구독/.test(norm);
+      /GEMINI|제미나이/.test(titleUpper) &&
+      /구글플레이|구글페이먼트|제미나이|GEMINI|GOOGLE/.test(norm);
+    const isKakao =
+      /톡서랍|카카오/.test(titleUpper) &&
+      (/톡서랍|카카오구독/.test(norm) ||
+        (/주식회사카카오|카카오/.test(norm) && newItem.amount === 1900));
     const isSms =
-      s.id === 'sched-sms' && (/SMS|이용요금|이용료/.test(norm) || newItem.amount === 400);
+      /SMS/.test(titleUpper) &&
+      (/SMS|이용요금|이용료/.test(norm) || newItem.amount === 400);
 
     if (isClaude || isGemini || isKakao || isSms) {
       s.monthlyReplacedIds[mm] = newItem.id;
@@ -449,18 +472,14 @@ function autoMatchSubscriptionIfPossible(
   }
 }
 
-export function buildDashboard(db: RawDb, year = '2026'): DashboardData {
+export function buildDashboard(db: RawDb, year: string): DashboardData {
   const yearlyBudget = db.settings.yearlyBudget;
   const expenses = db.expenses.filter((e) => e.year === year);
   const scheduledExpenses = db.scheduledExpenses.filter((s) => s.year === year);
 
-  // 1) 현재까지 실제 지출 합계
   const actualSpent = expenses.reduce((sum, item) => sum + item.amount, 0);
-
-  // 2) 현재 장부상 남은 목회비
   const remainingBudget = yearlyBudget - actualSpent;
 
-  // 3) 올해 말(12월)까지 아직 결제되지 않고 남아있는 정기구독/자동이체 예정 총액 계산
   let remainingYearScheduledSpent = 0;
   for (const s of scheduledExpenses) {
     const active = s.activeMonths || [];
@@ -469,7 +488,6 @@ export function buildDashboard(db: RawDb, year = '2026'): DashboardData {
     remainingYearScheduledSpent += pendingMonthsCount * s.estimatedAmount;
   }
 
-  // 4) 올해 말까지 실제로 쓸 수 있는 '실사용 가능 목회비'
   const realAvailableBudget = remainingBudget - remainingYearScheduledSpent;
 
   return {
@@ -486,95 +504,114 @@ export function buildDashboard(db: RawDb, year = '2026'): DashboardData {
 }
 
 export const api = {
-  getDashboard: async (year = '2026'): Promise<DashboardData> => {
-    const db = await fetchCloudDb();
+  getDashboard: async (year = getKstNow().year): Promise<DashboardData> => {
+    const db = await fetchCloudDb(year);
     return buildDashboard(db, year);
   },
 
-  submitSms: async (message: string, bypassFilter = false) => {
-    const db = await fetchCloudDb();
+  submitSms: async (
+    message: string,
+    bypassFilter = false,
+    targetYear?: string
+  ) => {
+    const defaultYear = targetYear || getKstNow().year;
+    const initialDb = await fetchCloudDb(defaultYear);
     const chunks = splitBulkSmsInBrowser(message);
 
-    // 만약 USD가 포함된 문자가 있다면 실시간 환율 먼저 조회
-    let usdRate = db.settings.usdExchangeRate || 1480;
+    let usdRate = initialDb.settings.usdExchangeRate || 1363;
     if (/USD|\$|달러/i.test(message)) {
       usdRate = await fetchLiveUsdCardRate(usdRate);
-      db.settings.usdExchangeRate = usdRate;
+      initialDb.settings.usdExchangeRate = usdRate;
     }
 
     const parsedItems = chunks
       .map((c) =>
         parseSmsInBrowser(
           c,
-          bypassFilter ? [] : db.settings.targetKeywords,
-          usdRate
+          bypassFilter ? [] : initialDb.settings.targetKeywords,
+          usdRate,
+          targetYear
         )
       )
       .filter((p): p is NonNullable<typeof p> => p !== null)
       .sort((a, b) => Number(a.isCancel) - Number(b.isCancel));
 
-    let addedCount = 0;
-    let canceledCount = 0;
-
-    for (const parsed of parsedItems) {
-      if (parsed.isCancel) {
-        const normMerchant = parsed.merchant.replace(/\s+/g, '');
-        let targetIdx = db.expenses.findIndex(
-          (e) =>
-            (e.amount === parsed.amount ||
-              (parsed.usdAmount && e.usdAmount === parsed.usdAmount)) &&
-            e.merchant.replace(/\s+/g, '') === normMerchant
-        );
-        if (targetIdx === -1) {
-          targetIdx = db.expenses.findIndex(
-            (e) =>
-              e.amount === parsed.amount ||
-              (parsed.usdAmount && e.usdAmount === parsed.usdAmount)
-          );
-        }
-
-        if (targetIdx !== -1) {
-          const removed = db.expenses[targetIdx];
-          if (removed.replacedScheduledId) {
-            const sched = db.scheduledExpenses.find(
-              (s) => s.id === removed.replacedScheduledId
-            );
-            if (sched && sched.monthlyReplacedIds) {
-              for (const [m, expId] of Object.entries(sched.monthlyReplacedIds)) {
-                if (expId === removed.id) delete sched.monthlyReplacedIds[m];
-              }
-            }
-          }
-          db.expenses.splice(targetIdx, 1);
-          canceledCount++;
-        }
-        continue;
-      }
-
-      const dup = db.expenses.find(
-        (e) =>
-          e.dateTime === parsed.dateTime &&
-          e.amount === parsed.amount &&
-          e.merchant === parsed.merchant
-      );
-      if (dup) continue;
-
-      const { isCancel, month, ...itemData } = parsed;
-      const newItem: ExpenseItem = {
-        id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        ...itemData,
-      };
-
-      // 정기구독 자동 매칭 시도
-      autoMatchSubscriptionIfPossible(newItem, month, db.scheduledExpenses);
-
-      db.expenses.unshift(newItem);
-      addedCount++;
+    // 파싱된 문자들을 귀속 연도별로 묶어서 해당 연도의 클라우드 DB에 각각 저장
+    const byYear: Record<string, typeof parsedItems> = {};
+    for (const item of parsedItems) {
+      if (!byYear[item.year]) byYear[item.year] = [];
+      byYear[item.year].push(item);
     }
 
-    db.expenses.sort((a, b) => b.dateTime.localeCompare(a.dateTime));
-    await saveCloudDb(db);
-    return { success: true, addedCount, canceledCount };
+    let addedCount = 0;
+    let canceledCount = 0;
+    let primarySavedYear = defaultYear;
+
+    for (const [yr, items] of Object.entries(byYear)) {
+      primarySavedYear = yr;
+      const db = yr === defaultYear ? initialDb : await fetchCloudDb(yr);
+      db.settings.usdExchangeRate = usdRate;
+
+      for (const parsed of items) {
+        if (parsed.isCancel) {
+          const normMerchant = parsed.merchant.replace(/\s+/g, '');
+          let targetIdx = db.expenses.findIndex(
+            (e) =>
+              (e.amount === parsed.amount ||
+                (parsed.usdAmount && e.usdAmount === parsed.usdAmount)) &&
+              e.merchant.replace(/\s+/g, '') === normMerchant
+          );
+          if (targetIdx === -1) {
+            targetIdx = db.expenses.findIndex(
+              (e) =>
+                e.amount === parsed.amount ||
+                (parsed.usdAmount && e.usdAmount === parsed.usdAmount)
+            );
+          }
+
+          if (targetIdx !== -1) {
+            const removed = db.expenses[targetIdx];
+            if (removed.replacedScheduledId) {
+              const sched = db.scheduledExpenses.find(
+                (s) => s.id === removed.replacedScheduledId
+              );
+              if (sched && sched.monthlyReplacedIds) {
+                for (const [m, expId] of Object.entries(sched.monthlyReplacedIds)) {
+                  if (expId === removed.id) delete sched.monthlyReplacedIds[m];
+                }
+              }
+            }
+            db.expenses.splice(targetIdx, 1);
+            canceledCount++;
+          }
+          continue;
+        }
+
+        const dup = db.expenses.find(
+          (e) =>
+            e.dateTime === parsed.dateTime &&
+            e.amount === parsed.amount &&
+            e.merchant === parsed.merchant
+        );
+        if (dup) continue;
+
+        const { isCancel, month, ...itemData } = parsed;
+        const newItem: ExpenseItem = {
+          id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          ...itemData,
+        };
+
+        autoMatchSubscriptionIfPossible(newItem, month, db.scheduledExpenses);
+
+        db.expenses.unshift(newItem);
+        addedCount++;
+      }
+
+      db.expenses.sort((a, b) => b.dateTime.localeCompare(a.dateTime));
+      await saveCloudDb(db, yr);
+    }
+
+    return { success: true, addedCount, canceledCount, savedYear: primarySavedYear };
   },
 
   addManualExpense: async (payload: {
@@ -585,48 +622,50 @@ export const api = {
     category: ExpenseCategory;
     memo: string;
   }) => {
-    const db = await fetchCloudDb();
     const [yyyy, mm, dd] = payload.date.split('-');
+    const year = yyyy || getKstNow().year;
+    const db = await fetchCloudDb(year);
     const newItem: ExpenseItem = {
       id: `exp-${Date.now()}`,
       dateTime: `${payload.date} ${payload.time}`,
       displayDate: `${mm}/${dd} ${payload.time}`,
-      year: yyyy || '2026',
+      year,
       merchant: payload.merchant,
       amount: payload.amount,
       category: payload.category,
       memo: payload.memo,
     };
+    autoMatchSubscriptionIfPossible(newItem, mm, db.scheduledExpenses);
     db.expenses.unshift(newItem);
     db.expenses.sort((a, b) => b.dateTime.localeCompare(a.dateTime));
-    await saveCloudDb(db);
+    await saveCloudDb(db, year);
     return newItem;
   },
 
-  updateExpense: async (id: string, updates: Partial<ExpenseItem>) => {
-    const db = await fetchCloudDb();
+  updateExpense: async (
+    id: string,
+    updates: Partial<ExpenseItem>,
+    year = getKstNow().year
+  ) => {
+    const db = await fetchCloudDb(year);
     const idx = db.expenses.findIndex((e) => e.id === id);
     if (idx !== -1) {
       db.expenses[idx] = { ...db.expenses[idx], ...updates };
-      await saveCloudDb(db);
+      await saveCloudDb(db, year);
     }
   },
 
-  /**
-   * 특정 사용내역(expenseId)을 선택한 정기구독(scheduledId)의 '해당 월(mm)' 대체 내역으로 연결/해제
-   * - 이전 달 내역을 체크하면 그 이전 달 슬롯에만 들어가고, 이번 달 슬롯을 덮어쓰지 않습니다!
-   */
   replaceScheduledWithExpense: async (
     expenseId: string,
-    scheduledId: string | null
+    scheduledId: string | null,
+    year = getKstNow().year
   ) => {
-    const db = await fetchCloudDb();
+    const db = await fetchCloudDb(year);
     const exp = db.expenses.find((e) => e.id === expenseId);
     if (!exp) return;
 
-    const expMonth = exp.displayDate.split('/')[0]?.padStart(2, '0') || '10';
+    const expMonth = exp.displayDate.split('/')[0]?.padStart(2, '0') || '01';
 
-    // 1) 기존에 이 내역이 연결되어 있던 정기구독 슬롯 해제
     for (const s of db.scheduledExpenses) {
       if (!s.monthlyReplacedIds) s.monthlyReplacedIds = {};
       for (const [m, linkedId] of Object.entries(s.monthlyReplacedIds)) {
@@ -637,12 +676,10 @@ export const api = {
     }
     exp.replacedScheduledId = undefined;
 
-    // 2) 새 정기구독의 해당 월(expMonth) 슬롯에 연결
     if (scheduledId) {
       const target = db.scheduledExpenses.find((s) => s.id === scheduledId);
       if (target) {
         if (!target.monthlyReplacedIds) target.monthlyReplacedIds = {};
-        // 만약 해당 월에 이미 다른 내역이 연결되어 있었다면 그 내역의 표시 해제
         const prevExpId = target.monthlyReplacedIds[expMonth];
         if (prevExpId) {
           const prevExp = db.expenses.find((e) => e.id === prevExpId);
@@ -657,14 +694,15 @@ export const api = {
       }
     }
 
-    await saveCloudDb(db);
+    await saveCloudDb(db, year);
   },
 
-  /**
-   * 정기구독에서 특정 월(mm)의 예정 여부를 켜거나 끄는 토글 함수
-   */
-  toggleScheduledMonth: async (scheduledId: string, month: string) => {
-    const db = await fetchCloudDb();
+  toggleScheduledMonth: async (
+    scheduledId: string,
+    month: string,
+    year = getKstNow().year
+  ) => {
+    const db = await fetchCloudDb(year);
     const target = db.scheduledExpenses.find((s) => s.id === scheduledId);
     if (!target) return;
 
@@ -681,11 +719,11 @@ export const api = {
       target.activeMonths.push(month);
       target.activeMonths.sort();
     }
-    await saveCloudDb(db);
+    await saveCloudDb(db, year);
   },
 
-  deleteExpense: async (id: string) => {
-    const db = await fetchCloudDb();
+  deleteExpense: async (id: string, year = getKstNow().year) => {
+    const db = await fetchCloudDb(year);
     for (const s of db.scheduledExpenses) {
       if (s.monthlyReplacedIds) {
         for (const [m, expId] of Object.entries(s.monthlyReplacedIds)) {
@@ -694,35 +732,22 @@ export const api = {
       }
     }
     db.expenses = db.expenses.filter((e) => e.id !== id);
-    await saveCloudDb(db);
+    await saveCloudDb(db, year);
   },
 
   addScheduled: async (
     title: string,
     estimatedAmount: number,
-    startMonth = '10',
+    startMonth = '01',
+    year = getKstNow().year,
     usdAmount?: number
   ) => {
-    const db = await fetchCloudDb();
-    const allMonths = [
-      '01',
-      '02',
-      '03',
-      '04',
-      '05',
-      '06',
-      '07',
-      '08',
-      '09',
-      '10',
-      '11',
-      '12',
-    ];
-    const activeMonths = allMonths.filter((m) => m >= startMonth);
+    const db = await fetchCloudDb(year);
+    const activeMonths = ALL_MONTHS_LIST.filter((m) => m >= startMonth);
 
     const item: ScheduledExpense = {
-      id: `sched-${Date.now()}`,
-      year: '2026',
+      id: `sched-${year}-${Date.now()}`,
+      year,
       title,
       estimatedAmount,
       usdAmount,
@@ -730,31 +755,38 @@ export const api = {
       monthlyReplacedIds: {},
     };
     db.scheduledExpenses.push(item);
-    await saveCloudDb(db);
+    await saveCloudDb(db, year);
     return item;
   },
 
-  updateScheduled: async (id: string, payload: Partial<ScheduledExpense>) => {
-    const db = await fetchCloudDb();
+  updateScheduled: async (
+    id: string,
+    payload: Partial<ScheduledExpense>,
+    year = getKstNow().year
+  ) => {
+    const db = await fetchCloudDb(year);
     const idx = db.scheduledExpenses.findIndex((s) => s.id === id);
     if (idx !== -1) {
       db.scheduledExpenses[idx] = { ...db.scheduledExpenses[idx], ...payload };
-      await saveCloudDb(db);
+      await saveCloudDb(db, year);
     }
   },
 
-  deleteScheduled: async (id: string) => {
-    const db = await fetchCloudDb();
+  deleteScheduled: async (id: string, year = getKstNow().year) => {
+    const db = await fetchCloudDb(year);
     for (const e of db.expenses) {
       if (e.replacedScheduledId === id) e.replacedScheduledId = undefined;
     }
     db.scheduledExpenses = db.scheduledExpenses.filter((s) => s.id !== id);
-    await saveCloudDb(db);
+    await saveCloudDb(db, year);
   },
 
-  updateSettings: async (payload: Partial<AppSettings>) => {
-    const db = await fetchCloudDb();
+  updateSettings: async (
+    payload: Partial<AppSettings>,
+    year = getKstNow().year
+  ) => {
+    const db = await fetchCloudDb(year);
     db.settings = { ...db.settings, ...payload };
-    await saveCloudDb(db);
+    await saveCloudDb(db, year);
   },
 };

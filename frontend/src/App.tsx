@@ -14,7 +14,7 @@ import {
   CalendarClock,
   DollarSign,
 } from 'lucide-react';
-import { api, fetchLiveUsdCardRate } from './api';
+import { api, fetchLiveUsdCardRate, getKstNow } from './api';
 import {
   DashboardData,
   ExpenseCategory,
@@ -42,6 +42,19 @@ const ALL_MONTHS = [
 ];
 
 export const App: React.FC = () => {
+  const kstNow = useMemo(() => getKstNow(), []);
+  const currentYearNum = Number(kstNow.year);
+
+  // 선택할 수 있는 연도 목록 (2026년부터 현재 연도까지 자동 확장)
+  const availableYears = useMemo(() => {
+    const years: string[] = [];
+    for (let y = 2026; y <= Math.max(2027, currentYearNum); y++) {
+      years.push(String(y));
+    }
+    return years;
+  }, [currentYearNum]);
+
+  const [selectedYear, setSelectedYear] = useState<string>(kstNow.year);
   const [data, setData] = useState<DashboardData | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>('list');
   const [isSyncing, setIsSyncing] = useState(false);
@@ -50,8 +63,8 @@ export const App: React.FC = () => {
   const [showSmsBox, setShowSmsBox] = useState(false);
   const [smsInput, setSmsInput] = useState('');
   const [showManualBox, setShowManualBox] = useState(false);
-  const [manualDate, setManualDate] = useState('2026-10-21');
-  const [manualTime, setManualTime] = useState('12:00');
+  const [manualDate, setManualDate] = useState(kstNow.dateStr);
+  const [manualTime, setManualTime] = useState(kstNow.timeStr);
   const [manualMerchant, setManualMerchant] = useState('');
   const [manualAmount, setManualAmount] = useState('');
   const [manualCategory, setManualCategory] = useState<ExpenseCategory>('심방/다과');
@@ -78,44 +91,66 @@ export const App: React.FC = () => {
   const [showAddSched, setShowAddSched] = useState(false);
   const [schedTitle, setSchedTitle] = useState('');
   const [schedAmount, setSchedAmount] = useState('');
-  const [schedStartMonth, setSchedStartMonth] = useState('10');
+  const [schedStartMonth, setSchedStartMonth] = useState(kstNow.month);
   const [editingSchedId, setEditingSchedId] = useState<string | null>(null);
   const [editSchedAmount, setEditSchedAmount] = useState('');
 
-  const loadData = useCallback(async () => {
-    setIsSyncing(true);
-    try {
-      const res = await api.getDashboard('2026');
-      setData(res);
-    } finally {
-      setIsSyncing(false);
+  const loadData = useCallback(
+    async (targetYear = selectedYear) => {
+      setIsSyncing(true);
+      try {
+        const res = await api.getDashboard(targetYear);
+        setData(res);
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [selectedYear]
+  );
+
+  // 연도 변경 시 해당 연도 데이터 로드 및 필터/입력 기본값 동기화
+  useEffect(() => {
+    setSelectedMonth('전체');
+    setEditingBudget(false);
+    setEditingExpId(null);
+    setEditingSchedId(null);
+    if (selectedYear === kstNow.year) {
+      setManualDate(kstNow.dateStr);
+      setSchedStartMonth(kstNow.month);
+    } else {
+      setManualDate(`${selectedYear}-12-31`);
+      setSchedStartMonth('01');
     }
-  }, []);
+    loadData(selectedYear);
+  }, [selectedYear, kstNow.year, kstNow.dateStr, kstNow.month, loadData]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const smsFromUrl = params.get('sms');
     if (smsFromUrl) {
-      api.submitSms(smsFromUrl, false).then(() => {
+      api.submitSms(smsFromUrl, false).then((res) => {
         window.history.replaceState({}, '', window.location.pathname);
-        loadData();
+        if (res.savedYear && res.savedYear !== selectedYear) {
+          setSelectedYear(res.savedYear);
+        } else {
+          loadData(res.savedYear || selectedYear);
+        }
       });
-    } else {
-      loadData();
     }
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        loadData();
+        loadData(selectedYear);
       }
     };
+    const handleFocus = () => loadData(selectedYear);
     window.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('focus', loadData);
+    window.addEventListener('focus', handleFocus);
     return () => {
       window.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('focus', loadData);
+      window.removeEventListener('focus', handleFocus);
     };
-  }, [loadData]);
+  }, [loadData, selectedYear]);
 
   // 검색, 분류, 월별 필터링된 내역
   const filteredExpenses = useMemo(() => {
@@ -159,7 +194,7 @@ export const App: React.FC = () => {
       byCategoryMap[cat].amount += exp.amount;
       byCategoryMap[cat].count += 1;
 
-      const mm = exp.displayDate.split('/')[0]?.padStart(2, '0') || '10';
+      const mm = exp.displayDate.split('/')[0]?.padStart(2, '0') || '01';
       byMonthMap[mm] = (byMonthMap[mm] || 0) + exp.amount;
 
       const mName = exp.merchant.trim();
@@ -201,10 +236,10 @@ export const App: React.FC = () => {
   const handleAddSms = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!smsInput.trim()) return;
-    await api.submitSms(smsInput, false);
+    await api.submitSms(smsInput, false, selectedYear);
     setSmsInput('');
     setShowSmsBox(false);
-    await loadData();
+    await loadData(selectedYear);
   };
 
   const handleAddManual = async (e: React.FormEvent) => {
@@ -222,7 +257,7 @@ export const App: React.FC = () => {
     setManualAmount('');
     setManualMemo('');
     setShowManualBox(false);
-    await loadData();
+    await loadData(selectedYear);
   };
 
   const startEditExpense = (item: ExpenseItem) => {
@@ -234,22 +269,26 @@ export const App: React.FC = () => {
   };
 
   const handleSaveExpenseEdit = async (id: string) => {
-    await api.updateExpense(id, {
-      merchant: editMerchant.trim(),
-      amount: Number(editAmount),
-      category: editCategory,
-      memo: editMemo.trim(),
-    });
+    await api.updateExpense(
+      id,
+      {
+        merchant: editMerchant.trim(),
+        amount: Number(editAmount),
+        category: editCategory,
+        memo: editMemo.trim(),
+      },
+      selectedYear
+    );
     setEditingExpId(null);
-    await loadData();
+    await loadData(selectedYear);
   };
 
   const handleSaveBudget = async () => {
     const num = Number(budgetText.replace(/,/g, ''));
     if (!isNaN(num) && num >= 0) {
-      await api.updateSettings({ yearlyBudget: num });
+      await api.updateSettings({ yearlyBudget: num }, selectedYear);
       setEditingBudget(false);
-      await loadData();
+      await loadData(selectedYear);
     }
   };
 
@@ -259,33 +298,34 @@ export const App: React.FC = () => {
     await api.addScheduled(
       schedTitle.trim(),
       Number(schedAmount),
-      schedStartMonth
+      schedStartMonth,
+      selectedYear
     );
     setSchedTitle('');
     setSchedAmount('');
     setShowAddSched(false);
-    await loadData();
+    await loadData(selectedYear);
   };
 
   const handleSaveScheduledAmount = async (id: string) => {
     const num = Number(editSchedAmount);
     if (!isNaN(num)) {
-      await api.updateScheduled(id, { estimatedAmount: num });
+      await api.updateScheduled(id, { estimatedAmount: num }, selectedYear);
       setEditingSchedId(null);
-      await loadData();
+      await loadData(selectedYear);
     }
   };
 
   const handleRefreshUsdRate = async () => {
-    const liveRate = await fetchLiveUsdCardRate(1480);
-    await api.updateSettings({ usdExchangeRate: liveRate });
-    await loadData();
+    const liveRate = await fetchLiveUsdCardRate(1363);
+    await api.updateSettings({ usdExchangeRate: liveRate }, selectedYear);
+    await loadData(selectedYear);
   };
 
   const handleCopyReport = async () => {
     const total = filteredExpenses.reduce((s, i) => s + i.amount, 0);
     const lines = [
-      `[2026년 목회비 사용 내역]`,
+      `[${selectedYear}년 목회비 사용 내역]`,
       `총 ${filteredExpenses.length}건 / 합계 ${total.toLocaleString()}원`,
       `------------------------`,
       ...filteredExpenses.map(
@@ -314,7 +354,7 @@ export const App: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = '목회비내역_2026.csv';
+    a.download = `목회비내역_${selectedYear}.csv`;
     a.click();
   };
 
@@ -336,33 +376,69 @@ export const App: React.FC = () => {
     Math.max(0, (data.remainingYearScheduledSpent / totalBudget) * 100)
   );
 
+  const isPastYear = Number(selectedYear) < currentYearNum;
+
   return (
     <div className="min-h-screen bg-[#f2f4f6] pb-20">
       <div className="max-w-md mx-auto px-4 pt-5 space-y-4">
+        {/* 연도 선택 바 (2026년 정산 기록 <-> 2027년 새해 즉시 전환) */}
+        <div className="flex items-center justify-between px-1">
+          <div className="inline-flex items-center bg-white p-1 rounded-2xl shadow-xs border border-slate-200/70 gap-1">
+            {availableYears.map((yr) => (
+              <button
+                key={yr}
+                onClick={() => setSelectedYear(yr)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition ${
+                  selectedYear === yr
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                {yr}년
+              </button>
+            ))}
+          </div>
+
+          <button
+            onClick={() => loadData(selectedYear)}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white text-slate-500 text-xs font-bold shadow-xs border border-slate-200/70"
+            title="동기화 새로고침"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-blue-600' : ''}`}
+            />
+            <span>새로고침</span>
+          </button>
+        </div>
+
         {/* 1. 상단 카드: 실사용 가능 목회비 vs 현재 남은 목회비 */}
         <div className="bg-white rounded-3xl p-6 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-blue-600 bg-blue-50 px-2.5 py-1 rounded-full">
-              연말까지 남은 구독료 제외 · 실사용 가능 목회비
-            </span>
-            <button
-              onClick={loadData}
-              className="p-1.5 rounded-full text-slate-400 hover:bg-slate-100"
-              title="동기화 새로고침"
+            <span
+              className={`text-xs font-bold px-2.5 py-1 rounded-full ${
+                isPastYear
+                  ? 'text-slate-600 bg-slate-100'
+                  : 'text-blue-600 bg-blue-50'
+              }`}
             >
-              <RefreshCw
-                className={`w-4 h-4 ${isSyncing ? 'animate-spin text-blue-600' : ''}`}
-              />
-            </button>
+              {isPastYear
+                ? `${selectedYear}년 최종 마감 잔액`
+                : `${selectedYear}년 · 연말 구독료 제외 실사용 가능`}
+            </span>
           </div>
 
-          {/* 가장 중요한 숫자: 올해 말까지 마음 놓고 쓸 수 있는 실사용 가능 목회비 */}
+          {/* 가장 중요한 숫자: 올해는 실사용 가능 목회비, 지난 연도는 최종 마감 잔액 */}
           <div className="mt-2 text-[34px] leading-tight font-extrabold tracking-tight text-slate-900">
-            {data.realAvailableBudget.toLocaleString()}원
+            {(isPastYear
+              ? data.remainingBudget
+              : data.realAvailableBudget
+            ).toLocaleString()}
+            원
           </div>
           <p className="text-xs text-slate-400 mt-1">
-            현재 잔액({data.remainingBudget.toLocaleString()}원)에서 12월까지 나갈 구독료(
-            {data.remainingYearScheduledSpent.toLocaleString()}원)를 미리 뺀 금액입니다.
+            {isPastYear
+              ? `${selectedYear}년 총 예산 ${data.yearlyBudget.toLocaleString()}원 중 ${data.actualSpent.toLocaleString()}원 사용 완료`
+              : `현재 잔액(${data.remainingBudget.toLocaleString()}원)에서 12월까지 나갈 구독료(${data.remainingYearScheduledSpent.toLocaleString()}원)를 미리 뺀 금액입니다.`}
           </p>
 
           {/* 2단 게이지 바 (파랑: 실제 지출 / 주황: 연말까지 남은 구독료) */}
@@ -371,38 +447,46 @@ export const App: React.FC = () => {
               style={{ width: `${actualPercent}%` }}
               className="h-full bg-blue-600 transition-all duration-300"
             />
-            <div
-              style={{ width: `${schedPercent}%` }}
-              className="h-full bg-amber-400 transition-all duration-300"
-            />
+            {!isPastYear && (
+              <div
+                style={{ width: `${schedPercent}%` }}
+                className="h-full bg-amber-400 transition-all duration-300"
+              />
+            )}
           </div>
 
           {/* 4줄 상세 요약 */}
           <div className="mt-5 pt-4 border-t border-slate-100 space-y-2.5 text-sm">
             {/* 현재 남은 목회비 (장부상 잔액) */}
             <div className="flex items-center justify-between">
-              <span className="font-semibold text-slate-700">현재 남은 목회비 (장부 잔액)</span>
+              <span className="font-semibold text-slate-700">
+                {isPastYear ? `${selectedYear}년 최종 남은 돈` : '현재 남은 목회비 (장부 잔액)'}
+              </span>
               <span className="font-extrabold text-blue-600 text-base">
                 {data.remainingBudget.toLocaleString()}원
               </span>
             </div>
 
             {/* 12월까지 나갈 남은 구독료 */}
-            <div
-              onClick={() => setActiveTab('scheduled')}
-              className="flex items-center justify-between cursor-pointer"
-            >
-              <span className="text-slate-500 underline decoration-dotted">
-                12월까지 나갈 남은 구독료
-              </span>
-              <span className="font-bold text-amber-600">
-                -{data.remainingYearScheduledSpent.toLocaleString()}원
-              </span>
-            </div>
+            {!isPastYear && (
+              <div
+                onClick={() => setActiveTab('scheduled')}
+                className="flex items-center justify-between cursor-pointer"
+              >
+                <span className="text-slate-500 underline decoration-dotted">
+                  12월까지 나갈 남은 구독료
+                </span>
+                <span className="font-bold text-amber-600">
+                  -{data.remainingYearScheduledSpent.toLocaleString()}원
+                </span>
+              </div>
+            )}
 
             {/* 현재까지 실제 사용 */}
             <div className="flex items-center justify-between">
-              <span className="text-slate-500">현재까지 실제 사용 ({data.expenses.length}건)</span>
+              <span className="text-slate-500">
+                {isPastYear ? '총 사용 금액' : '현재까지 실제 사용'} ({data.expenses.length}건)
+              </span>
               <span className="font-bold text-slate-700">
                 {data.actualSpent.toLocaleString()}원
               </span>
@@ -410,7 +494,7 @@ export const App: React.FC = () => {
 
             {/* 1년 총 예산 */}
             <div className="flex items-center justify-between">
-              <span className="text-slate-400 text-xs">1년 총 예산</span>
+              <span className="text-slate-400 text-xs">{selectedYear}년 총 예산</span>
               {!editingBudget ? (
                 <button
                   onClick={() => {
@@ -492,7 +576,7 @@ export const App: React.FC = () => {
           <div className="bg-white rounded-3xl p-5 shadow-sm space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-bold text-slate-900">
-                사용 내역 ({filteredExpenses.length})
+                {selectedYear}년 사용 내역 ({filteredExpenses.length})
               </h2>
               <div className="flex items-center gap-1.5">
                 <button
@@ -517,20 +601,21 @@ export const App: React.FC = () => {
               </div>
             </div>
 
-            {/* 문자 붙여넣기 창 (원화 및 22.00USD 해외승인 모두 지원) */}
+            {/* 문자 붙여넣기 창 */}
             {showSmsBox && (
               <form
                 onSubmit={handleAddSms}
                 className="p-3.5 bg-slate-50 rounded-2xl space-y-2.5"
               >
                 <div className="text-xs text-slate-500">
-                  일반 원화 문자와 해외승인(<strong>22.00USD</strong> 등) 문자 모두 자동으로 환율 계산되어 등록됩니다.
+                  <strong>{selectedYear}년</strong> 내역으로 등록됩니다. 원화 문자와 해외승인(
+                  <strong>22.00USD</strong> 등) 모두 자동 환율 계산됩니다.
                 </div>
                 <textarea
                   rows={3}
                   value={smsInput}
                   onChange={(e) => setSmsInput(e.target.value)}
-                  placeholder={`[Web발신]\n하나7693 해외승인 김*욱 22.00USD 10/23 09:15 ANTHROPIC* CLAUDE SUB`}
+                  placeholder={`[Web발신]\n하나7693승인 김*욱 6,600원 일시불 01/02 12:30 카페하루`}
                   className="w-full p-3 text-base bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-blue-500"
                 />
                 <div className="flex justify-end gap-2">
@@ -673,7 +758,7 @@ export const App: React.FC = () => {
             <div className="divide-y divide-slate-100">
               {filteredExpenses.length === 0 ? (
                 <div className="py-10 text-center text-xs text-slate-400">
-                  내역이 없습니다.
+                  {selectedYear}년 사용 내역이 아직 없습니다.
                 </div>
               ) : (
                 filteredExpenses.map((item) => {
@@ -681,7 +766,7 @@ export const App: React.FC = () => {
                   const linkedSched = data.scheduledExpenses.find(
                     (s) => s.id === item.replacedScheduledId
                   );
-                  const expMonthNum = Number(item.displayDate.split('/')[0] || 10);
+                  const expMonthNum = Number(item.displayDate.split('/')[0] || 1);
                   const cat = (item.category || '기타') as ExpenseCategory;
 
                   if (isEditing) {
@@ -794,14 +879,17 @@ export const App: React.FC = () => {
                             {item.amount.toLocaleString()}원
                           </div>
 
-                          {/* 어느 정기구독의 해당 월(expMonthNum)을 대체할지 자유롭게 선택 */}
                           <div className="mt-1 flex justify-end">
                             <select
                               value={item.replacedScheduledId || ''}
                               onChange={async (e) => {
                                 const val = e.target.value || null;
-                                await api.replaceScheduledWithExpense(item.id, val);
-                                await loadData();
+                                await api.replaceScheduledWithExpense(
+                                  item.id,
+                                  val,
+                                  selectedYear
+                                );
+                                await loadData(selectedYear);
                               }}
                               className={`text-[11px] rounded-md px-1.5 py-0.5 font-bold max-w-[140px] truncate ${
                                 linkedSched
@@ -821,8 +909,8 @@ export const App: React.FC = () => {
 
                         <button
                           onClick={async () => {
-                            await api.deleteExpense(item.id);
-                            await loadData();
+                            await api.deleteExpense(item.id, selectedYear);
+                            await loadData(selectedYear);
                           }}
                           className="p-1.5 text-slate-300 hover:text-rose-500"
                         >
@@ -861,7 +949,9 @@ export const App: React.FC = () => {
         {activeTab === 'analysis' && analysisData && (
           <div className="space-y-4">
             <div className="bg-white rounded-3xl p-5 shadow-sm space-y-4">
-              <h2 className="text-base font-bold text-slate-900">항목별 사용 분석</h2>
+              <h2 className="text-base font-bold text-slate-900">
+                {selectedYear}년 항목별 사용 분석
+              </h2>
               <div className="space-y-3">
                 {analysisData.categories.map((c) => (
                   <div key={c.category} className="space-y-1.5">
@@ -890,45 +980,59 @@ export const App: React.FC = () => {
             </div>
 
             <div className="bg-white rounded-3xl p-5 shadow-sm space-y-3">
-              <h2 className="text-base font-bold text-slate-900">월별 지출 합계</h2>
-              <div className="divide-y divide-slate-100">
-                {analysisData.months.map((m) => (
-                  <div
-                    key={m.rawMonth}
-                    className="py-2.5 flex items-center justify-between text-sm"
-                  >
-                    <span className="font-bold text-slate-700">{m.month}</span>
-                    <span className="font-extrabold text-slate-900">
-                      {m.amount.toLocaleString()}원
-                    </span>
-                  </div>
-                ))}
-              </div>
+              <h2 className="text-base font-bold text-slate-900">
+                {selectedYear}년 월별 지출 합계
+              </h2>
+              {analysisData.months.length === 0 ? (
+                <div className="py-4 text-center text-xs text-slate-400">
+                  데이터가 없습니다.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {analysisData.months.map((m) => (
+                    <div
+                      key={m.rawMonth}
+                      className="py-2.5 flex items-center justify-between text-sm"
+                    >
+                      <span className="font-bold text-slate-700">{m.month}</span>
+                      <span className="font-extrabold text-slate-900">
+                        {m.amount.toLocaleString()}원
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="bg-white rounded-3xl p-5 shadow-sm space-y-3">
               <h2 className="text-base font-bold text-slate-900">
                 자주 사용한 곳 TOP 5
               </h2>
-              <div className="divide-y divide-slate-100">
-                {analysisData.topMerchants.map((m, idx) => (
-                  <div
-                    key={m.merchant}
-                    className="py-2.5 flex items-center justify-between text-sm"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="w-5 h-5 rounded-full bg-slate-100 text-slate-600 text-xs font-bold flex items-center justify-center">
-                        {idx + 1}
+              {analysisData.topMerchants.length === 0 ? (
+                <div className="py-4 text-center text-xs text-slate-400">
+                  데이터가 없습니다.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {analysisData.topMerchants.map((m, idx) => (
+                    <div
+                      key={m.merchant}
+                      className="py-2.5 flex items-center justify-between text-sm"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="w-5 h-5 rounded-full bg-slate-100 text-slate-600 text-xs font-bold flex items-center justify-center">
+                          {idx + 1}
+                        </span>
+                        <span className="font-bold text-slate-800">{m.merchant}</span>
+                        <span className="text-xs text-slate-400">{m.count}회</span>
+                      </div>
+                      <span className="font-extrabold text-slate-900">
+                        {m.amount.toLocaleString()}원
                       </span>
-                      <span className="font-bold text-slate-800">{m.merchant}</span>
-                      <span className="text-xs text-slate-400">{m.count}회</span>
                     </div>
-                    <span className="font-extrabold text-slate-900">
-                      {m.amount.toLocaleString()}원
-                    </span>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -940,7 +1044,7 @@ export const App: React.FC = () => {
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
-                    매월 반복 정기구독 · 자동이체
+                    {selectedYear}년 정기구독 · 자동이체
                   </h2>
                   <p className="text-xs text-slate-400 mt-0.5">
                     초록색은 실제 내역으로 결제 완료된 달이고, 주황색은 연말까지 앞으로 나갈 달입니다.
@@ -1052,8 +1156,8 @@ export const App: React.FC = () => {
 
                         <button
                           onClick={async () => {
-                            await api.deleteScheduled(sched.id);
-                            await loadData();
+                            await api.deleteScheduled(sched.id, selectedYear);
+                            await loadData(selectedYear);
                           }}
                           className="p-1 text-slate-300 hover:text-rose-500"
                         >
@@ -1077,9 +1181,10 @@ export const App: React.FC = () => {
                                 onClick={async () => {
                                   await api.replaceScheduledWithExpense(
                                     replacedExp.id,
-                                    null
+                                    null,
+                                    selectedYear
                                   );
-                                  await loadData();
+                                  await loadData(selectedYear);
                                 }}
                                 className="py-1.5 px-1 rounded-lg bg-emerald-100 border border-emerald-300 text-emerald-800 text-[11px] font-bold text-center"
                                 title={`${Number(m)}월 실제 결제: ${replacedExp.amount.toLocaleString()}원 (터치 시 대체 해제)`}
@@ -1097,8 +1202,12 @@ export const App: React.FC = () => {
                               <button
                                 key={m}
                                 onClick={async () => {
-                                  await api.toggleScheduledMonth(sched.id, m);
-                                  await loadData();
+                                  await api.toggleScheduledMonth(
+                                    sched.id,
+                                    m,
+                                    selectedYear
+                                  );
+                                  await loadData(selectedYear);
                                 }}
                                 className="py-1.5 px-1 rounded-lg bg-amber-100 border border-amber-300 text-amber-800 text-[11px] font-bold text-center"
                                 title="터치하면 이 달의 예정에서 제외합니다"
@@ -1113,8 +1222,12 @@ export const App: React.FC = () => {
                             <button
                               key={m}
                               onClick={async () => {
-                                await api.toggleScheduledMonth(sched.id, m);
-                                await loadData();
+                                await api.toggleScheduledMonth(
+                                  sched.id,
+                                  m,
+                                  selectedYear
+                                );
+                                await loadData(selectedYear);
                               }}
                               className="py-1.5 px-1 rounded-lg bg-white border border-slate-200 text-slate-300 text-[11px] text-center"
                               title="터치하면 이 달을 구독 예정에 추가합니다"
@@ -1147,7 +1260,9 @@ export const App: React.FC = () => {
               </div>
               <p className="text-xs text-slate-500 leading-relaxed">
                 문자에 <strong>22.00USD</strong> 처럼 달러로 찍혀 오면, 현재 환율(카드 해외수수료 포함{' '}
-                <strong>1$ = {(data.settings.usdExchangeRate || 1480).toLocaleString()}원</strong>
+                <strong>
+                  1$ = {(data.settings.usdExchangeRate || 1363).toLocaleString()}원
+                </strong>
                 )을 자동 곱해서 원화로 넣어줍니다. 추후 카드 명세서에서 확정된 원화 금액으로 1초 만에 수정하실 수 있습니다.
               </p>
             </div>

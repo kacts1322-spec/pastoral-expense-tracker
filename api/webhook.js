@@ -1,4 +1,4 @@
-// Vercel Serverless Function: 원화 및 해외승인(22.00USD) 자동 환율 계산 + 정기구독 자동 매칭 + 취소문자 자동 삭제
+// Vercel Serverless Function: 연도별 자동 분기(2026=#1, 2027=#2, 2028+=자동생성) + 해외승인(USD) 자동 환율 + 정기구독 자동 매칭 + 취소문자 자동 삭제
 const ENCODED_KEY = [
   110, 111, 118, 102, 118, 125, 113, 85, 57, 86, 129, 60, 77, 84, 113, 97, 76,
   126, 121, 117, 82, 75, 73, 119, 127, 89, 60, 81, 112, 77, 91, 96, 57, 77, 55,
@@ -9,10 +9,99 @@ function getToken() {
   return String.fromCharCode(...ENCODED_KEY.map((c) => c - 7));
 }
 
-const ISSUE_URL =
-  'https://api.github.com/repos/kacts1322-spec/pastoral-expense-tracker/issues/1';
+const REPO_ISSUES_URL =
+  'https://api.github.com/repos/kacts1322-spec/pastoral-expense-tracker/issues';
 
-async function fetchLiveUsdCardRate(fallback = 1480) {
+const KNOWN_YEAR_ISSUE_NUMBERS = {
+  '2026': 1,
+  '2027': 2,
+};
+
+const ALL_MONTHS = ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'];
+
+function getKstNow() {
+  const kst = new Date(Date.now() + 9 * 3600 * 1000);
+  return {
+    year: String(kst.getUTCFullYear()),
+    month: String(kst.getUTCMonth() + 1).padStart(2, '0'),
+    day: String(kst.getUTCDate()).padStart(2, '0'),
+    timeStr: `${String(kst.getUTCHours()).padStart(2, '0')}:${String(
+      kst.getUTCMinutes()
+    ).padStart(2, '0')}`,
+  };
+}
+
+async function resolveIssueUrl(year, headers) {
+  if (KNOWN_YEAR_ISSUE_NUMBERS[year]) {
+    return `${REPO_ISSUES_URL}/${KNOWN_YEAR_ISSUE_NUMBERS[year]}`;
+  }
+
+  const targetTitle = `DB_STORAGE_${year}_DO_NOT_DELETE`;
+  const listRes = await fetch(`${REPO_ISSUES_URL}?state=open&per_page=50`, { headers });
+  if (listRes.ok) {
+    const issues = await listRes.json();
+    const found = issues.find((i) => i.title === targetTitle);
+    if (found) {
+      KNOWN_YEAR_ISSUE_NUMBERS[year] = found.number;
+      return `${REPO_ISSUES_URL}/${found.number}`;
+    }
+  }
+
+  const freshDb = {
+    settings: {
+      yearlyBudget: 3000000,
+      targetKeywords: ['하나7693'],
+      usdExchangeRate: 1363,
+    },
+    expenses: [],
+    scheduledExpenses: [
+      {
+        id: `sched-${year}-claude`,
+        year,
+        title: '클로드 AI 구독 (22$)',
+        estimatedAmount: 33000,
+        usdAmount: 22,
+        activeMonths: [...ALL_MONTHS],
+        monthlyReplacedIds: {},
+      },
+      {
+        id: `sched-${year}-gemini`,
+        year,
+        title: '제미나이 구독',
+        estimatedAmount: 29000,
+        activeMonths: [...ALL_MONTHS],
+        monthlyReplacedIds: {},
+      },
+      {
+        id: `sched-${year}-kakao`,
+        year,
+        title: '카카오 톡서랍 구독',
+        estimatedAmount: 1900,
+        activeMonths: [...ALL_MONTHS],
+        monthlyReplacedIds: {},
+      },
+      {
+        id: `sched-${year}-sms`,
+        year,
+        title: '카드 SMS 이용요금',
+        estimatedAmount: 400,
+        activeMonths: [...ALL_MONTHS],
+        monthlyReplacedIds: {},
+      },
+    ],
+  };
+
+  const createRes = await fetch(REPO_ISSUES_URL, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: targetTitle, body: JSON.stringify(freshDb) }),
+  });
+  const created = await createRes.json();
+  KNOWN_YEAR_ISSUE_NUMBERS[year] = created.number;
+  return `${REPO_ISSUES_URL}/${created.number}`;
+}
+
+async function fetchLiveUsdCardRate(fallback = 1363) {
   try {
     const res = await fetch('https://open.er-api.com/v6/latest/USD');
     if (res.ok) {
@@ -36,7 +125,7 @@ function guessCategory(merchant) {
   if (/주유|칼텍스|에쓰오일|오일뱅크|SK|주차|하이패스|택시|코레일/.test(n))
     return '차량/교통';
   if (
-    /통신|KT|SKT|LGU|인터넷|렌탈|보험|OPENAI|CLAUDE|ANTHROPIC|구글플레이|톡서랍|SMS|구독/.test(
+    /통신|KT|SKT|LGU|인터넷|렌탈|보험|OPENAI|CLAUDE|ANTHROPIC|구글플레이|구글페이먼트|톡서랍|SMS|구독/.test(
       n.toUpperCase()
     )
   )
@@ -75,7 +164,7 @@ function splitBulkSms(bulkText) {
   return results;
 }
 
-function parseSms(rawSms, keywords, usdRate = 1480) {
+function parseSms(rawSms, keywords, usdRate = 1363) {
   const cleaned = (rawSms || '').trim();
   if (!cleaned) return null;
 
@@ -123,15 +212,21 @@ function parseSms(rawSms, keywords, usdRate = 1480) {
     /(1[0-2]|0?[1-9])\/(3[01]|[12]\d|0?[1-9])(?!\d)(?:\s+([012]?\d:[0-5]\d))?/;
   const dateMatch = body.match(dateTimeRegex);
 
-  const year = '2026';
-  let mm = '10';
-  let dd = '21';
-  let time = '00:00';
+  const kst = getKstNow();
+  let mm = kst.month;
+  let dd = kst.day;
+  let time = kst.timeStr;
 
   if (dateMatch) {
     mm = dateMatch[1].padStart(2, '0');
     dd = dateMatch[2].padStart(2, '0');
     time = dateMatch[3] ? dateMatch[3].padStart(5, '0') : '00:00';
+  }
+
+  // 현재 1월인데 12월 날짜 문자가 뒤늦게 도착한 경우에만 전년도로 귀속
+  let year = kst.year;
+  if (kst.month === '01' && mm === '12') {
+    year = String(Number(kst.year) - 1);
   }
 
   let merchant = '';
@@ -161,6 +256,36 @@ function parseSms(rawSms, keywords, usdRate = 1480) {
   };
 }
 
+function autoMatchSubscription(newItem, mm, scheduledList) {
+  const norm = `${newItem.merchant} ${newItem.memo || ''}`.toUpperCase();
+  for (const s of scheduledList || []) {
+    if (s.year && s.year !== newItem.year) continue;
+    if (!(s.activeMonths || []).includes(mm)) continue;
+    if (!s.monthlyReplacedIds) s.monthlyReplacedIds = {};
+    if (s.monthlyReplacedIds[mm]) continue;
+
+    const titleUpper = (s.title || '').toUpperCase();
+    const isClaude =
+      /CLAUDE|클로드/.test(titleUpper) && /CLAUDE|ANTHROPIC|클로드/.test(norm);
+    const isGemini =
+      /GEMINI|제미나이/.test(titleUpper) &&
+      /구글플레이|구글페이먼트|제미나이|GEMINI|GOOGLE/.test(norm);
+    const isKakao =
+      /톡서랍|카카오/.test(titleUpper) &&
+      (/톡서랍|카카오구독/.test(norm) ||
+        (/주식회사카카오|카카오/.test(norm) && newItem.amount === 1900));
+    const isSms =
+      /SMS/.test(titleUpper) &&
+      (/SMS|이용요금|이용료/.test(norm) || newItem.amount === 400);
+
+    if (isClaude || isGemini || isKakao || isSms) {
+      s.monthlyReplacedIds[mm] = newItem.id;
+      newItem.replacedScheduledId = s.id;
+      break;
+    }
+  }
+}
+
 export default async function handler(req, res) {
   try {
     const sms = req.query?.sms || req.body?.sms || req.body?.message || '';
@@ -175,87 +300,109 @@ export default async function handler(req, res) {
       'User-Agent': 'PastoralExpenseTracker',
     };
 
-    const getRes = await fetch(ISSUE_URL, { headers });
-    const issue = await getRes.json();
-    const db = JSON.parse(issue.body);
+    const currentYear = getKstNow().year;
+    const defaultIssueUrl = await resolveIssueUrl(currentYear, headers);
+    const defaultRes = await fetch(defaultIssueUrl, { headers });
+    const defaultIssue = await defaultRes.json();
+    const defaultDb = JSON.parse(defaultIssue.body);
 
-    let usdRate = db.settings?.usdExchangeRate || 1480;
+    let usdRate = defaultDb.settings?.usdExchangeRate || 1363;
     if (/USD|\$|달러/i.test(String(sms))) {
       usdRate = await fetchLiveUsdCardRate(usdRate);
-      if (db.settings) db.settings.usdExchangeRate = usdRate;
+      if (defaultDb.settings) defaultDb.settings.usdExchangeRate = usdRate;
     }
 
     const chunks = splitBulkSms(String(sms));
+    const parsedItems = chunks
+      .map((chunk) =>
+        parseSms(chunk, defaultDb.settings?.targetKeywords || ['하나7693'], usdRate)
+      )
+      .filter(Boolean)
+      .sort((a, b) => Number(a.isCancel) - Number(b.isCancel));
+
+    const byYear = {};
+    for (const item of parsedItems) {
+      if (!byYear[item.year]) byYear[item.year] = [];
+      byYear[item.year].push(item);
+    }
+
     let added = 0;
     let canceled = 0;
 
-    for (const chunk of chunks) {
-      const parsed = parseSms(
-        chunk,
-        db.settings?.targetKeywords || ['하나7693'],
-        usdRate
-      );
-      if (!parsed) continue;
+    for (const [yr, items] of Object.entries(byYear)) {
+      const issueUrl =
+        yr === currentYear
+          ? defaultIssueUrl
+          : await resolveIssueUrl(yr, headers);
+      const db =
+        yr === currentYear
+          ? defaultDb
+          : JSON.parse((await (await fetch(issueUrl, { headers })).json()).body);
 
-      if (parsed.isCancel) {
-        const normMerchant = parsed.merchant.replace(/\s+/g, '');
-        let targetIdx = db.expenses.findIndex(
-          (e) =>
-            (e.amount === parsed.amount ||
-              (parsed.usdAmount && e.usdAmount === parsed.usdAmount)) &&
-            e.merchant.replace(/\s+/g, '') === normMerchant
-        );
-        if (targetIdx === -1) {
-          targetIdx = db.expenses.findIndex(
+      if (db.settings) db.settings.usdExchangeRate = usdRate;
+
+      for (const parsed of items) {
+        if (parsed.isCancel) {
+          const normMerchant = parsed.merchant.replace(/\s+/g, '');
+          let targetIdx = db.expenses.findIndex(
             (e) =>
-              e.amount === parsed.amount ||
-              (parsed.usdAmount && e.usdAmount === parsed.usdAmount)
+              (e.amount === parsed.amount ||
+                (parsed.usdAmount && e.usdAmount === parsed.usdAmount)) &&
+              e.merchant.replace(/\s+/g, '') === normMerchant
           );
-        }
-
-        if (targetIdx !== -1) {
-          const removed = db.expenses[targetIdx];
-          if (removed.replacedScheduledId) {
-            const sched = (db.scheduledExpenses || []).find(
-              (s) => s.id === removed.replacedScheduledId
+          if (targetIdx === -1) {
+            targetIdx = db.expenses.findIndex(
+              (e) =>
+                e.amount === parsed.amount ||
+                (parsed.usdAmount && e.usdAmount === parsed.usdAmount)
             );
-            if (sched && sched.monthlyReplacedIds) {
-              for (const [m, expId] of Object.entries(sched.monthlyReplacedIds)) {
-                if (expId === removed.id) delete sched.monthlyReplacedIds[m];
+          }
+
+          if (targetIdx !== -1) {
+            const removed = db.expenses[targetIdx];
+            if (removed.replacedScheduledId) {
+              const sched = (db.scheduledExpenses || []).find(
+                (s) => s.id === removed.replacedScheduledId
+              );
+              if (sched && sched.monthlyReplacedIds) {
+                for (const [m, expId] of Object.entries(sched.monthlyReplacedIds)) {
+                  if (expId === removed.id) delete sched.monthlyReplacedIds[m];
+                }
               }
             }
+            db.expenses.splice(targetIdx, 1);
+            canceled++;
           }
-          db.expenses.splice(targetIdx, 1);
-          canceled++;
+          continue;
         }
-        continue;
+
+        const dup = db.expenses.find(
+          (e) =>
+            e.dateTime === parsed.dateTime &&
+            e.amount === parsed.amount &&
+            e.merchant === parsed.merchant
+        );
+        if (dup) continue;
+
+        const { isCancel, month, ...itemData } = parsed;
+        const newItem = {
+          id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          ...itemData,
+        };
+
+        autoMatchSubscription(newItem, month, db.scheduledExpenses);
+        db.expenses.unshift(newItem);
+        added++;
       }
 
-      const dup = db.expenses.find(
-        (e) =>
-          e.dateTime === parsed.dateTime &&
-          e.amount === parsed.amount &&
-          e.merchant === parsed.merchant
-      );
-      if (dup) continue;
+      db.expenses.sort((a, b) => b.dateTime.localeCompare(a.dateTime));
 
-      const { isCancel, month, ...itemData } = parsed;
-      const newItem = {
-        id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        ...itemData,
-      };
-
-      db.expenses.unshift(newItem);
-      added++;
+      await fetch(issueUrl, {
+        method: 'PATCH',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: JSON.stringify(db) }),
+      });
     }
-
-    db.expenses.sort((a, b) => b.dateTime.localeCompare(a.dateTime));
-
-    await fetch(ISSUE_URL, {
-      method: 'PATCH',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ body: JSON.stringify(db) }),
-    });
 
     return res.status(200).json({ ok: true, added, canceled });
   } catch (err) {
